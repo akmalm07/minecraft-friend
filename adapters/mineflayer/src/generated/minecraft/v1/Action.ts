@@ -9,6 +9,7 @@ export const _minecraft_v1_Action_Kind = {
   STOP: 'STOP',
   STATUS: 'STATUS',
   HELP: 'HELP',
+  JUMP: 'JUMP',
 } as const;
 
 export type _minecraft_v1_Action_Kind =
@@ -22,6 +23,8 @@ export type _minecraft_v1_Action_Kind =
   | 3
   | 'HELP'
   | 4
+  | 'JUMP'
+  | 5
 
 export type _minecraft_v1_Action_Kind__Output = typeof _minecraft_v1_Action_Kind[keyof typeof _minecraft_v1_Action_Kind]
 

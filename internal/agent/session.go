@@ -79,6 +79,8 @@ func command(chat *adapterpb.Chat) *adapterpb.Action {
 		kind = adapterpb.Action_FOLLOW
 	case "stop", "wait here":
 		kind = adapterpb.Action_STOP
+	case "jump", "jump up":
+		kind = adapterpb.Action_JUMP
 	case "status", "how are you", "how are you?":
 		kind = adapterpb.Action_STATUS
 	}

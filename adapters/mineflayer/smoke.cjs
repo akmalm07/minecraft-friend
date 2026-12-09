@@ -44,12 +44,29 @@ async function run() {
         await delay(100, undefined, { signal: timeout });
     }
     await ask('friend status', /^Idle \| health \d+\/20 \| /);
+
+    const companion = visitor.players[friend].entity;
+    const startY = companion.position.y;
+    let peakY = startY;
+    const trackJump = (entity) => {
+        if (entity.id === companion.id) peakY = Math.max(peakY, entity.position.y);
+    };
+    visitor.on('entityMoved', trackJump);
+    try {
+        await ask('friend jump', /^Jumping\.$/);
+        await delay(1100, undefined, { signal: timeout });
+        assert.ok(peakY - startY >= 0.7, 'the companion rose into the air after the jump command');
+        console.log(`Observed jump height: ${(peakY - startY).toFixed(2)} blocks`);
+    } finally {
+        visitor.off('entityMoved', trackJump);
+    }
+
     await ask('friend follow me', new RegExp(`^Following ${player}\\.$`));
     await ask('friend status', new RegExp(`^Following ${player} \\| health`));
     await ask('friend stop', /^Stopped\.$/);
     await ask('friend status', /^Idle \| health \d+\/20 \| /);
     assert.ok(visitor.players[friend], 'companion remained connected alongside the visitor');
-    console.log('PASS: Paper accepted both clients and the companion handled status, follow, and stop.');
+    console.log('PASS: Paper accepted both clients and the companion handled status, jump, follow, and stop.');
 }
 
 run().catch((error) => {

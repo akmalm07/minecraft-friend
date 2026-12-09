@@ -95,6 +95,18 @@ stream.on('data', (action: Action__Output) => {
             following = undefined;
             bot.chat('Stopped.');
             break;
+        case 'JUMP': {
+            if (!bot.entity.onGround) {
+                bot.chat('I need to be on the ground to jump.');
+                break;
+            }
+            // Mineflayer queues the key press for the next physics tick. Preserve Pathfinder's control state.
+            const jumpHeld = bot.getControlState('jump');
+            bot.setControlState('jump', true);
+            bot.setControlState('jump', jumpHeld);
+            bot.chat('Jumping.');
+            break;
+        }
         case 'STATUS': {
             const { x, y, z } = bot.entity.position;
             const activity = following ? `Following ${following}` : 'Idle';
@@ -102,7 +114,7 @@ stream.on('data', (action: Action__Output) => {
             break;
         }
         case 'HELP':
-            bot.chat('Try friend follow me, friend stop, or friend status.');
+            bot.chat('Try friend follow me, friend jump, friend stop, or friend status.');
             break;
     }
 });

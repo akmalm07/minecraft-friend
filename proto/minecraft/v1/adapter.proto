@@ -36,6 +36,7 @@ message Action {
     STOP = 2;
     STATUS = 3;
     HELP = 4;
+    JUMP = 5;
   }
   Kind kind = 1;
   string player = 2;

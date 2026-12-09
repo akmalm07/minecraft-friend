@@ -29,6 +29,7 @@ const (
 	Action_STOP             Action_Kind = 2
 	Action_STATUS           Action_Kind = 3
 	Action_HELP             Action_Kind = 4
+	Action_JUMP             Action_Kind = 5
 )
 
 // Enum value maps for Action_Kind.
@@ -39,6 +40,7 @@ var (
 		2: "STOP",
 		3: "STATUS",
 		4: "HELP",
+		5: "JUMP",
 	}
 	Action_Kind_value = map[string]int32{
 		"KIND_UNSPECIFIED": 0,
@@ -46,6 +48,7 @@ var (
 		"STOP":             2,
 		"STATUS":           3,
 		"HELP":             4,
+		"JUMP":             5,
 	}
 )
 
@@ -391,10 +394,10 @@ const file_proto_minecraft_v1_adapter_proto_rawDesc = "" +
 	"\x06player\x18\x01 \x01(\tR\x06player\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"&\n" +
 	"\fDisconnected\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x99\x01\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\"\xa3\x01\n" +
 	"\x06Action\x12-\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x19.minecraft.v1.Action.KindR\x04kind\x12\x16\n" +
-	"\x06player\x18\x02 \x01(\tR\x06player\"H\n" +
+	"\x06player\x18\x02 \x01(\tR\x06player\"R\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\n" +
 	"\n" +
@@ -402,7 +405,8 @@ const file_proto_minecraft_v1_adapter_proto_rawDesc = "" +
 	"\x04STOP\x10\x02\x12\n" +
 	"\n" +
 	"\x06STATUS\x10\x03\x12\b\n" +
-	"\x04HELP\x10\x042O\n" +
+	"\x04HELP\x10\x04\x12\b\n" +
+	"\x04JUMP\x10\x052O\n" +
 	"\x10MinecraftAdapter\x12;\n" +
 	"\aConnect\x12\x16.minecraft.v1.BotEvent\x1a\x14.minecraft.v1.Action(\x010\x01B/Z-minecraft-friend/internal/adapterpb;adapterpbb\x06proto3"
 

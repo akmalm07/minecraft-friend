@@ -17,6 +17,7 @@ The first startup downloads the runtime dependencies and creates the world. Once
 | In-game chat | Companion behavior |
 | --- | --- |
 | `friend follow me` | Follow the sender while keeping a few blocks of distance |
+| `friend jump` | Jump once from solid ground |
 | `friend stop` | Clear the movement goal |
 | `friend status` | Report activity, health, and position |
 | `friend help` | List supported requests |
@@ -43,4 +44,4 @@ go run ./cmd/server -accept-eula
 
 Use `-join-only` to connect the bot to an existing compatible offline-mode server, `-port` to select a port, and `-owner` to restrict chat commands. `go run ./cmd/server -stop` stops the Compose project associated with the selected port. Use Ctrl+C to stop the native bot process.
 
-With the companion running and no command owner configured, run `npm.cmd --prefix adapters/mineflayer run smoke` from the root. The smoke test joins the live world as a second player and checks chat replies, follow state, and stop state.
+With the companion standing on open ground and no command owner configured, run `npm.cmd --prefix adapters/mineflayer run smoke` from the root. The smoke test joins the live world as a second player and checks chat replies, actual jump movement, follow state, and stop state.

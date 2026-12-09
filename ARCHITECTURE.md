@@ -13,7 +13,7 @@ flowchart LR
 
 ## Session and behavior
 
-The launcher starts Paper and waits for its container health check. It starts a local gRPC server and the adapter process. The adapter reports `Ready` when Mineflayer spawns. The Go session accepts `Chat` only while ready and routes addressed messages to a fixed action enum. The adapter executes `FOLLOW`, `STOP`, `STATUS`, and `HELP`. On disconnect it sends `Disconnected`, clears its movement goal, and retries in five seconds. Rejoining returns it to idle. Paper persists the world and inventories across restarts.
+The launcher starts Paper and waits for its container health check. It starts a local gRPC server and the adapter process. The adapter reports `Ready` when Mineflayer spawns. The Go session accepts `Chat` only while ready and routes addressed messages to a fixed action enum. The adapter executes `FOLLOW`, `JUMP`, `STOP`, `STATUS`, and `HELP`. A jump queues a single physics input while preserving the active goal. On disconnect the adapter sends `Disconnected`, clears its movement goal, and retries in five seconds. Rejoining returns it to idle. Paper persists the world and inventories across restarts.
 
 ```mermaid
 stateDiagram-v2
