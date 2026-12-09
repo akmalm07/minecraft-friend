@@ -1,46 +1,35 @@
 # Minecraft Friend
 
-Minecraft Friend starts a persistent **Minecraft Java Edition 1.21.11** Paper world on your PC and joins it as a companion called `MinecraftFriend`. The companion uses deterministic behavior for chat commands and pathfinding. It uses zero model calls and requires zero API keys.
+The `main` branch hosts a local **Minecraft Java Edition 26.4** server using Mojang's vanilla server and Docker Compose. The previous Paper server and companion, including the jump command, are on [`minecraft-1.21.11`](https://github.com/akmalm07/minecraft-friend/tree/minecraft-1.21.11).
 
 ## Start and join
 
-Start Docker Desktop and run the following from the repository root. Set the EULA flag after reading and accepting the [Minecraft EULA](https://aka.ms/MinecraftEULA).
+Start Docker Desktop. From the repository root, set the EULA flag after reading and accepting the [Minecraft EULA](https://aka.ms/MinecraftEULA).
 
 ```powershell
 $env:MINECRAFT_EULA = 'true'
-docker compose -p minecraft-friend-25565 -f deployments/compose.yaml up -d --build --wait --wait-timeout 360
-docker compose -p minecraft-friend-25565 -f deployments/compose.yaml logs -f agent
+docker compose -f deployments/compose.yaml up -d --wait --wait-timeout 360
 ```
 
-The first startup downloads the runtime dependencies and creates the world. Once the agent logs that it joined, launch Java Edition **1.21.11** on this PC, select **Multiplayer → Direct Connection**, and enter **`127.0.0.1:25565`**.
+In the Minecraft Launcher, start **Java Edition 26.4**. Choose **Multiplayer → Direct Connection** and enter **`127.0.0.1:25566`** on this PC. The first startup downloads the server and generates a Peaceful survival world.
 
-| In-game chat | Companion behavior |
-| --- | --- |
-| `friend follow me` | Follow the sender while keeping a few blocks of distance |
-| `friend stop` | Clear the movement goal |
-| `friend status` | Report activity, health, and position |
-| `friend help` | List supported requests |
-
-The world starts in survival on Peaceful. The server publishes a loopback port and uses Minecraft offline mode for the bot. All players who can join locally may address the bot by default. To restrict it to your username, set `MINECRAFT_OWNER` before running Compose. `MINECRAFT_PORT` changes the player-facing port and `MINECRAFT_BOT` changes the bot name. Use a separate Compose project name for each independently hosted world.
+The 26.4 world uses the `minecraft-friend-26-4_world` Docker volume. The earlier world uses `minecraft-friend-25565_world` and its server runs on **`127.0.0.1:25565`**. Keep each volume with its matching version. Both servers publish their ports on loopback.
 
 ## Stop and resume
 
 ```powershell
-docker compose -p minecraft-friend-25565 -f deployments/compose.yaml stop
+docker compose -f deployments/compose.yaml stop
 ```
 
-Start with the same project name to resume the world and player inventories stored in `minecraft-friend-25565_world`. The bot reconnects when a running Paper server becomes available again. After reconnecting, it waits for a new follow request.
+Run the startup command again to resume the 26.4 world. Set `MINECRAFT_PORT` before starting to change its player-facing port.
 
-## Native launcher and integration smoke test
+## Go launcher
 
-With Go 1.26, Node.js 22 or newer, and Docker Compose installed, you can also run the Go launcher directly. Stop the Compose-hosted companion first if you want to use the same bot name and port.
+With Go 1.26 and Docker Compose installed, the same server can be started and stopped from the repository root.
 
 ```powershell
-npm.cmd --prefix adapters/mineflayer ci
-npm.cmd --prefix adapters/mineflayer run build
 go run ./cmd/server -accept-eula
+go run ./cmd/server -stop
 ```
 
-Use `-join-only` to connect the bot to an existing compatible offline-mode server, `-port` to select a port, and `-owner` to restrict chat commands. `go run ./cmd/server -stop` stops the Compose project associated with the selected port. Use Ctrl+C to stop the native bot process.
-
-With the companion running and no command owner configured, run `npm.cmd --prefix adapters/mineflayer run smoke` from the root. The smoke test joins the live world as a second player and checks chat replies, follow state, and stop state.
+Use `-port` to change the player-facing port. The Go launcher and the direct Compose commands use the same project and world volume.

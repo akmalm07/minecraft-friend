@@ -1,44 +1,21 @@
 # Minecraft Friend architecture
 
-The MVP owns one persistent world and runs one player companion. Go is the agent host and decision loop. The TypeScript adapter is the only component that uses Minecraft protocol libraries. Docker Compose owns the Paper process and its world volume. The host can start Compose from Go, or run both services in Compose on machines that restrict native executables.
+The server milestone on `main` hosts a single local Java Edition 26.4 world. Docker Compose owns the server process and persistent world. The Go launcher wraps the same Compose project, validates the local port and EULA flag, waits for server health, and prints the address players can join.
 
 ```mermaid
 flowchart LR
-    Player[Java Edition client] -->|Host loopback TCP| Paper[Paper server]
-    Launcher[Go launcher or Docker Compose] --> Paper
-    Paper <-->|Minecraft protocol| Adapter[TypeScript Mineflayer adapter]
-    Adapter <-->|Loopback gRPC stream| Go[Go agent session]
-    Paper --> Volume[(Persistent world volume)]
+    Launcher[Go launcher or Docker Compose] --> Server[Mojang Minecraft Java 26.4]
+    Player[Java 26.4 client] -->|Host loopback TCP 25566| Server
+    Server --> World[(26.4 world volume)]
 ```
 
-## Session and behavior
+## Runtime and persistence
 
-The launcher starts Paper and waits for its container health check. It starts a local gRPC server and the adapter process. The adapter reports `Ready` when Mineflayer spawns. The Go session accepts `Chat` only while ready and routes addressed messages to a fixed action enum. The adapter executes `FOLLOW`, `STOP`, `STATUS`, and `HELP`. On disconnect it sends `Disconnected`, clears its movement goal, and retries in five seconds. Rejoining returns it to idle. Paper persists the world and inventories across restarts.
+- `deployments/compose.yaml` defines the server version, Java 25 image, published port, and Docker volume.
+- `cmd/server` and `internal/provisioning` implement the optional Go launcher.
+- The previous Paper, Go agent, and Mineflayer build lives on [`minecraft-1.21.11`](https://github.com/akmalm07/minecraft-friend/tree/minecraft-1.21.11), alongside the integration tests and architecture for that version.
+- Docker projects and volumes are separate so each version can run or restart independently.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Connecting
-    Connecting --> Idle: Ready
-    Idle --> Following: FOLLOW
-    Following --> Idle: STOP or player leaves
-    Idle --> Connecting: Disconnected
-    Following --> Connecting: Disconnected
-```
+## Release decision
 
-`Connect` is a bidirectional stream. The adapter sends readiness, player chat, and disconnection events. The Go service sends typed actions with the requesting player. It accepts a single token-authenticated adapter connection. Hosted port publishing is loopback-only, operator permissions are optional username matching, and no server admin commands pass through the agent.
-
-## Dependencies
-
-| Project | License and decision |
-| --- | --- |
-| Mineflayer and Pathfinder | MIT. Used for the Java bot and movement. Paper 1.21.11 is the integration target. [Mineflayer](https://github.com/PrismarineJS/mineflayer) · [Pathfinder](https://github.com/PrismarineJS/mineflayer-pathfinder) |
-| minecraft-data and prismarine-recipe | MIT. Versions resolved by Mineflayer are recorded in the lockfile. They are candidates for the version-specific knowledge graph. [minecraft-data](https://github.com/PrismarineJS/minecraft-data) · [prismarine-recipe](https://github.com/PrismarineJS/prismarine-recipe) |
-| mineflayer-crafting-util | MIT in npm. Candidate for recursive crafting. Upstream examples use 1.21.4, so it needs 1.21.11 integration coverage before adoption. [Crafting utility](https://github.com/GenerelSchwerz/mineflayer-crafting-util) |
-| Mindcraft and Voyager | MIT. References for action execution and reusable skills. Voyager documents a Minecraft 1.19 Fabric setup. [Mindcraft](https://github.com/mindcraft-bots/mindcraft) · [Voyager](https://github.com/MineDojo/Voyager) |
-| MineDojo | MIT code with separate dataset licenses. Reference for research tasks and benchmarks. [MineDojo licenses](https://github.com/MineDojo/MineDojo#license) |
-
-## Scope and measurement
-
-The current decision loop is deterministic and sends zero calls to inference providers. The integration test uses a second Minecraft protocol client on the actual Paper server. It checks that both players can join and that the requested action changes the bot's reported state.
-
-Resource planning, the recipe dependency graph, SQLite agent memory, multiple-agent coordination, and model escalation belong to later iterations. Benchmark those objectives with repeated seeds, task completion rate, tokens per completed objective, inference calls, latency, CPU, and memory. The MVP makes no comparative performance claim against Mindcraft.
+Java Edition 26.4 is the stable game release targeted by this milestone. Paper's 26.4 builds were alpha when this branch was cut, so the server uses Mojang's stable vanilla build. Player connectivity is the acceptance check for `main`. The Mineflayer adapter and model integration can be evaluated as a separate feature after the new protocol is supported. [Mojang release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4) · [Paper builds](https://fill.papermc.io/v3/projects/paper/versions/26.4/builds)
