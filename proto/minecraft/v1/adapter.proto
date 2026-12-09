@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package minecraft.v1;
+option go_package = "minecraft-friend/internal/adapterpb;adapterpb";
+
+service MinecraftAdapter {
+  rpc Connect(stream BotEvent) returns (stream Action);
+}
+
+message BotEvent {
+  oneof event {
+    Ready ready = 1;
+    Chat chat = 2;
+    Disconnected disconnected = 3;
+  }
+}
+
+message Ready {
+  string username = 1;
+  string version = 2;
+}
+
+message Chat {
+  string player = 1;
+  string message = 2;
+}
+
+message Disconnected {
+  string reason = 1;
+}
+
+message Action {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    FOLLOW = 1;
+    STOP = 2;
+    STATUS = 3;
+    HELP = 4;
+  }
+  Kind kind = 1;
+  string player = 2;
+}
