@@ -2,18 +2,20 @@ name: minecraft-friend-26-4
 
 services:
   minecraft:
-    image: itzg/minecraft-server:java25@sha256:5942d0405e80b59d1116455587bbf5cfbc6d200bcb0d708e608eff5e89505867
+    image: minecraft-friend-fabric:26.4
+    build:
+      context: ..
+      dockerfile: deployments/minecraft.Dockerfile
     ports:
       - "127.0.0.1:${MINECRAFT_PORT:-25566}:25565"
     environment:
       EULA: "${MINECRAFT_EULA:-false}"
-      TYPE: VANILLA
       VERSION: "26.4"
       ONLINE_MODE: "false"
       ENFORCE_SECURE_PROFILE: "false"
-      ENABLE_RCON: "false"
+      ENABLE_RCON: "true"
       MEMORY: "2G"
-      DIFFICULTY: peaceful
+      DIFFICULTY: "${MINECRAFT_DIFFICULTY:-easy}"
       VIEW_DISTANCE: "6"
       SIMULATION_DISTANCE: "4"
       MOTD: Minecraft Friend 26.4
@@ -21,6 +23,21 @@ services:
     volumes:
       - world:/data
 
+  friend:
+    build:
+      context: ..
+      dockerfile: deployments/friend.Dockerfile
+    depends_on:
+      minecraft:
+        condition: service_healthy
+    env_file:
+      - path: ../.env
+        required: false
+    volumes:
+      - world:/minecraft:ro
+      - scripts:/scripts
+
 volumes:
   world:
     name: minecraft-friend-26-4_world
+  scripts:

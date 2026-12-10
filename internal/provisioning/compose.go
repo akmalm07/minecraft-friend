@@ -18,7 +18,7 @@ type Server struct {
 }
 
 func (s Server) Start(ctx context.Context) error {
-	return s.compose(ctx, true, "up", "-d", "--wait", "--wait-timeout", "360", "minecraft")
+	return s.compose(ctx, true, "up", "-d", "--build", "--wait", "--wait-timeout", "360")
 }
 
 func (s Server) Stop(ctx context.Context) error {
