@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "minecraft_friend",
-  "version": "0.2.0",
+  "version": "0.3.2",
   "name": "Minecraft Friend",
   "description": "Server-side survival companion skills for Minecraft Java 26.4.",
   "environment": "server",
   "entrypoints": {"main":["dev.minecraftfriend.FriendMod"]},
   "mixins": ["minecraft-friend.mixins.json"],
-  "depends": {"fabricloader":">=0.20.1","fabric-api":"*","minecraft":"26.4","java":">=25"}
+  "depends": {"fabricloader":">=0.20.1","fabric-api":"*","carpet":"*","minecraft":"26.4","java":">=25"}
 }

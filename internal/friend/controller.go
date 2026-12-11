@@ -2,11 +2,9 @@ package friend
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,309 +16,478 @@ type Controller struct {
 	Models  *Models
 	Library Library
 	Owner   string
+	Memory  string
 }
 
-const help = "Try friend follow me, friend guard, friend bring me 16 logs, or friend stop. You can also ask a Minecraft question or describe a goal."
+type cognition struct {
+	Controller
+	mind            mind
+	view            Observation
+	seq             int64
+	triggers        []string
+	inflight        []string
+	plan            []Action
+	nextStep        int
+	actionID        string
+	actionAt        time.Time
+	result          chan inference
+	cancel          context.CancelFunc
+	discard         bool
+	due             time.Time
+	afterPlan       time.Duration
+	outage          time.Duration
+	lastThreat      string
+	lastContact     string
+	repeatKind      string
+	repeats         int
+	previousFailure string
+	failedRepeats   int
+	lastPvP         time.Time
+	chatAt          time.Time
+	manual          bool
+}
 
-var logRequest = regexp.MustCompile(`^(?:bring me|gather|collect|get me) ([0-9]{1,3}) logs?$`)
-var politePrefix = regexp.MustCompile(`^(?:(?:can|could|would) you |please )+`)
-
-func commandRequest(request string) string {
-	request = strings.TrimRight(request, ".!?")
-	return strings.TrimSuffix(politePrefix.ReplaceAllString(request, ""), " please")
+type inference struct {
+	decision Decision
+	err      error
 }
 
 func (c Controller) Serve(ctx context.Context, chats <-chan Chat) {
-	done := make(chan struct{}, 1)
-	var active string
-	var cancel context.CancelFunc
+	m, err := loadMind(c.Memory)
+	if err != nil {
+		log.Printf("could not load memory, automation paused to preserve the file: %v", err)
+		return
+	}
+	state := cognition{Controller: c, mind: m, due: time.Now(), result: make(chan inference, 1)}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
 	defer func() {
-		if cancel != nil {
-			cancel()
+		if state.cancel != nil {
+			state.cancel()
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3500*time.Millisecond)
+		defer cancel()
+		if state.actionID != "" {
+			_ = c.World.Cancel(cleanup)
 		}
 	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-done:
-			cancel()
-			cancel, active = nil, ""
+		case now := <-tick.C:
+			state.tick(ctx, now)
 		case chat, ok := <-chats:
 			if !ok {
-				return
-			}
-			if c.Owner != "" && !strings.EqualFold(c.Owner, chat.Player) {
+				chats = nil
 				continue
 			}
-			request := normalize(chat.Request)
-			switch commandRequest(request) {
-			case "", "help":
-				c.say(ctx, chat.Player, help)
-				continue
-			case "stop", "stop following", "stay here", "wait here":
-				if strings.EqualFold(active, chat.Player) {
-					cancel()
-				}
-				if _, err := c.World.Native(ctx, chat.Player, "stop", 0); err != nil {
-					c.say(ctx, chat.Player, err.Error())
-					continue
-				}
-				c.say(ctx, chat.Player, "I’ll stay here.")
-				continue
-			case "status":
-				status, err := c.World.Native(ctx, chat.Player, "status", 0)
-				if err != nil {
-					status = err.Error()
-				}
-				c.say(ctx, chat.Player, status+". Jev "+enabled(c.Models.Jev.Key)+", "+c.Models.Provider()+".")
-				continue
+			state.chat(ctx, chat)
+		case result := <-state.result:
+			state.cancel()
+			state.cancel = nil
+			if state.discard {
+				state.inflight = nil
+			} else {
+				state.decided(result)
 			}
-			if active != "" {
-				c.say(ctx, chat.Player, "I’m busy. Try friend stop to cancel your current task.")
-				continue
-			}
-			active = chat.Player
-			task, stop := context.WithTimeout(ctx, 2*time.Minute)
-			cancel = stop
-			go func() {
-				defer func() { done <- struct{}{} }()
-				if err := c.handle(task, chat); err != nil && !errors.Is(err, context.Canceled) {
-					log.Printf("task failed: %v", err)
-					c.say(ctx, chat.Player, "Task stopped: "+err.Error())
-				}
-			}()
 		}
 	}
 }
 
-func enabled(key string) string {
-	if key != "" {
-		return "configured"
+func (c *cognition) save() {
+	if err := c.mind.save(c.Memory); err != nil {
+		log.Printf("memory write failed: %v", err)
 	}
-	return "unconfigured"
 }
 
-func (c Controller) say(ctx context.Context, player, text string) {
-	if text == "" {
+func (c *cognition) trigger(reason string) {
+	if slices.Contains(c.triggers, reason) {
 		return
 	}
-	if err := c.World.Say(ctx, player, text); err != nil && ctx.Err() == nil {
-		log.Printf("chat reply failed: %v", err)
+	c.triggers = append(c.triggers, reason)
+	if len(c.triggers) > 10 {
+		c.triggers = c.triggers[1:]
 	}
 }
 
-func (c Controller) handle(ctx context.Context, chat Chat) error {
-	request := normalize(chat.Request)
-	player := chat.Player
-	if len(request) > 256 {
-		return errors.New("please keep requests under 256 bytes")
+func (c *cognition) interrupt(ctx context.Context) {
+	if c.cancel != nil {
+		c.discard = true
+		c.cancel()
 	}
-	var action, reply string
-	var count int
-	direct := commandRequest(request)
-	switch direct {
-	case "come", "come here", "follow me", "come with me", "stick with me":
-		action, reply = "follow", "I’m coming with you."
-	case "jump":
-		action, reply = "jump", "There we go."
-	case "guard", "guard me", "watch my back", "protect me":
-		action, reply = "guard", "I’ll watch your back."
-	default:
-		if match := logRequest.FindStringSubmatch(direct); match != nil {
-			count, _ = strconv.Atoi(match[1])
-			action, reply = "gather", fmt.Sprintf("I’ll look for %d logs and bring them back.", count)
+	if c.actionID != "" || c.view.Busy {
+		if err := c.World.Cancel(ctx); err != nil {
+			log.Printf("action cancellation: %v", err)
 		}
 	}
-	if action != "" {
-		if _, err := c.World.Native(ctx, player, action, count); err != nil {
-			return err
-		}
-		log.Printf("route=native action=%s generative_calls=0", action)
-		c.say(ctx, player, reply)
-		return nil
-	}
-	if payload, ok := strings.CutPrefix(chat.Request, "say "); ok {
-		return c.World.Step(ctx, player, Step{Action: "say", Text: payload})
-	}
-	scripts, err := c.Library.list(player)
+	c.plan, c.actionID, c.manual = nil, "", false
+	c.nextStep = 0
+}
+
+func (c *cognition) tick(ctx context.Context, now time.Time) {
+	view, err := c.World.Sense(ctx)
 	if err != nil {
-		log.Printf("script library is unavailable: %v", err)
-		return errors.New("script library is unavailable")
+		return
 	}
-	if request == "scripts" {
-		var names []string
-		for _, script := range scripts {
-			names = append(names, script.Plan.Name)
+	if c.view.Epoch != view.Epoch {
+		if c.view.Epoch != "" {
+			c.interrupt(ctx)
+			c.trigger("server restarted")
+		} else if view.Busy {
+			// An action survived a controller restart. Wait for it or cancel it when paused.
+			if c.mind.Paused {
+				_ = c.World.Cancel(ctx)
+			}
 		}
-		if len(names) == 0 {
-			c.say(ctx, player, "No scripts saved yet. Try friend learn TASK.")
+		c.seq, c.lastThreat = 0, ""
+	}
+	c.view = view
+	urgent := false
+	for _, event := range view.Events {
+		if event.Seq <= c.seq {
+			continue
+		}
+		c.seq = event.Seq
+		text := event.Kind + ": " + event.Subject
+		if event.Kind == "hurt" && view.Health > 12 {
+			continue
+		}
+		c.trigger(text)
+		switch event.Kind {
+		case "pvp", "death":
+			kind := "episode"
+			if event.Kind == "pvp" {
+				kind, text = "relationship", event.Subject+" landed a hit on me in PvP"
+			}
+			c.mind.remember(Note{kind, event.Subject, text, 4})
+			c.save()
+			if event.Kind == "death" || now.Sub(c.lastPvP) >= 5*time.Second {
+				urgent = true
+				c.lastPvP = now
+			}
+		case "hurt":
+			urgent = view.Health <= 7 || urgent
+		case "joined", "respawn", "dimension", "spawn":
+			if c.outage == 0 {
+				c.due, c.afterPlan = now, 0
+			}
+			c.mind.remember(Note{"episode", event.Subject, text, 2})
+			c.save()
+		}
+	}
+	if urgent {
+		c.interrupt(ctx)
+		c.due = now
+	}
+	if !view.Ready || view.Busy || c.mind.Paused && !c.manual {
+		return
+	}
+	threat, contact := "", ""
+	for _, entity := range view.Entities {
+		parts := strings.Fields(entity)
+		if len(parts) < 2 {
+			continue
+		}
+		if threat == "" && strings.HasSuffix(parts[1], ":hostile_to_you") {
+			threat = parts[0]
+		}
+		if contact == "" {
+			contact, _ = strings.CutPrefix(parts[1], "player:")
+		}
+	}
+	if threat != "" && c.lastThreat != threat {
+		c.trigger("a visible hostile is targeting you")
+	}
+	if contact != "" && c.lastContact != contact {
+		c.trigger("nearby player: " + contact)
+		if c.outage == 0 {
+			c.due, c.afterPlan = now, 0
+		}
+	}
+	c.lastThreat, c.lastContact = threat, contact
+	if c.actionID != "" {
+		if view.ActionID != c.actionID {
+			if now.Sub(c.actionAt) < 3*time.Second {
+				return
+			}
+			c.finishAction("action delivery failed")
 		} else {
-			for start := 0; start < len(names); start += 6 {
-				c.say(ctx, player, "Saved: "+strings.Join(names[start:min(start+6, len(names))], ", "))
-			}
+			c.finishAction(view.Outcome)
 		}
-		return nil
 	}
-	if name, ok := strings.CutPrefix(request, "run "); ok {
-		for _, script := range scripts {
-			if script.Plan.Name == name {
-				return c.run(ctx, player, script.Plan)
-			}
+	if c.nextStep < len(c.plan) {
+		action := c.plan[c.nextStep]
+		if action.Kind == "say" && !c.manual && (view.Listeners == 0 || c.recentlySaid(action.Target)) {
+			c.finishAction("ok:skipped repeated or unattended chat")
+			return
 		}
-		return errors.New("script not found, try friend scripts")
+		c.actionID = strconv.FormatInt(time.Now().UnixNano(), 10)
+		c.actionAt = now
+		if err := c.World.Act(ctx, view.Epoch, c.actionID, action); err != nil {
+			log.Printf("action submission kind=%s error=%v", action.Kind, err)
+			// The next snapshot resolves whether Minecraft accepted the request.
+		}
+		return
 	}
+	if c.cancel == nil && c.Models.available() && !now.Before(c.due) &&
+		(c.chatAt.IsZero() || now.Sub(c.chatAt) >= 800*time.Millisecond) {
+		c.think(ctx)
+	}
+}
 
-	mode, goal := "", chat.Request
-	if prefix, rest, ok := strings.Cut(chat.Request, " "); ok {
-		switch strings.ToLower(prefix) {
-		case "learn":
-			mode, goal = "script", strings.TrimSpace(rest)
-		case "ask":
-			mode, goal = "reply", strings.TrimSpace(rest)
-		case "live":
-			mode, goal = "live", strings.TrimSpace(rest)
-		}
+func (c *cognition) finishAction(outcome string) {
+	action := c.plan[c.nextStep]
+	success := strings.HasPrefix(outcome, "ok:")
+	if success && action.Kind == c.repeatKind {
+		c.repeats++
+	} else {
+		c.repeatKind, c.repeats = action.Kind, 1
 	}
-	var world *Observation
-	if mode == "" {
-		for _, script := range scripts {
-			if normalize(script.Intent) == request {
-				return c.run(ctx, player, script.Plan)
+	log.Printf("action kind=%s success=%t outcome=%q", action.Kind, success, outcome)
+	if !success {
+		if action.Kind == c.previousFailure {
+			c.failedRepeats++
+		} else {
+			c.previousFailure, c.failedRepeats = action.Kind, 1
+		}
+		if c.failedRepeats > 1 && c.outage == 0 {
+			c.due = time.Now().Add(min(15*time.Second, time.Duration(c.failedRepeats-1)*3*time.Second))
+		}
+		text := action.Kind + " " + action.Target + " failed: " + outcome
+		c.trigger(clipText(text, 240))
+		c.mind.remember(Note{"strategy", action.Kind, clipText(text, 230), 2})
+		c.plan = nil
+	} else {
+		c.nextStep++
+		c.previousFailure, c.failedRepeats = "", 0
+		if action.Kind == "say" && outcome == "ok:spoke" {
+			c.mind.hear("MinecraftFriend", action.Target)
+		}
+		if c.nextStep == len(c.plan) {
+			if !c.manual {
+				c.mind.practice(c.mind.Intentions.Goal, c.plan)
+			}
+			c.trigger("completed: " + outcome)
+			if c.repeats >= 4 {
+				c.trigger(fmt.Sprintf("%d successive %s actions. Review whether this advances your current milestone.", c.repeats, c.repeatKind))
+			}
+			c.plan = nil
+			if c.afterPlan > 0 {
+				c.due = time.Now().Add(c.afterPlan)
 			}
 		}
-		if c.Models.Jev.Key != "" {
-			observation := c.World.Observe(ctx, player)
-			world = &observation
-			mode, err = c.Models.route(ctx, request, observation, candidates(request, scripts))
+	}
+	if len(c.plan) == 0 {
+		c.nextStep, c.manual, c.afterPlan = 0, false, 0
+	}
+	c.actionID = ""
+	c.save()
+}
+
+func (c *cognition) recentlySaid(message string) bool {
+	for i := len(c.mind.Chat) - 1; i >= 0; i-- {
+		chat := c.mind.Chat[i]
+		if time.Since(chat.At) > 2*time.Minute {
+			break
+		}
+		if chat.Speaker == "MinecraftFriend" && normalize(chat.Text) == normalize(message) {
+			return true
+		}
+	}
+	return false
+}
+
+func clipText(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && s[maxBytes]&0xc0 == 0x80 {
+		maxBytes--
+	}
+	return s[:maxBytes]
+}
+
+func (c *cognition) think(ctx context.Context) {
+	chats := c.mind.Chat[max(0, len(c.mind.Chat)-8):]
+	query := append(slices.Clone(c.triggers), c.mind.Intentions.Goal, c.mind.Intentions.LongGoal, c.view.Position,
+		strings.Join(c.view.Entities, " "))
+	for _, chat := range chats[max(0, len(chats)-3):] {
+		query = append(query, chat.Speaker, chat.Text)
+	}
+	input := thinkingInput{
+		World: c.view, Personality: c.mind.Personality, Intentions: c.mind.Intentions, Triggers: c.triggers,
+		Chat: chats, Recall: c.mind.recall(strings.Join(query, " ")), Skills: c.mind.skills(strings.Join(query, " ")),
+	}
+	for _, reason := range c.triggers {
+		if strings.HasPrefix(reason, "chat from ") && len(chats) > 0 {
+			input.NewChat = chats[len(chats)-1].Speaker + ": " + chats[len(chats)-1].Text
+			break
+		}
+	}
+	payload, err := input.compact(c.Models.Budget.ContextBytes)
+	if err != nil {
+		c.decided(inference{err: err})
+		return
+	}
+	task, cancel := context.WithTimeout(ctx, 45*time.Second)
+	c.cancel, c.discard = cancel, false
+	go func() {
+		decision, err := c.Models.decide(task, payload)
+		c.result <- inference{decision, err}
+	}()
+	c.inflight, c.triggers = c.triggers, nil
+}
+
+func (c *cognition) decided(result inference) {
+	defer func() { c.inflight = nil }()
+	if result.err != nil {
+		for _, reason := range c.inflight {
+			c.trigger(reason)
+		}
+		c.outage = min(2*time.Minute, max(8*time.Second, 2*c.outage))
+		if errors.Is(result.err, errBudget) {
+			c.outage = 2 * time.Minute
+		}
+		c.due = time.Now().Add(c.outage)
+		c.trigger(clipText("last decision could not run: "+result.err.Error(), 200))
+		log.Printf("decision deferred retry=%s error=%v", c.outage, result.err)
+		return
+	}
+	c.outage = 0
+	d := result.decision
+	actions := d.Actions
+	if d.Skill != "" {
+		var err error
+		actions, err = c.mind.bind(d.Skill, d.Bindings)
+		if err != nil {
+			c.trigger("skill error: " + err.Error())
+		}
+	}
+	changed := c.mind.Intentions.Goal != d.Goal
+	c.mind.Intentions = Intentions{d.Goal, d.LongGoal, d.Reason}
+	if d.Mood != "" {
+		c.mind.Personality.Mood = d.Mood
+	}
+	if d.Preference != "" {
+		c.mind.Personality.Interest = d.Preference
+	}
+	c.mind.remember(d.Memory)
+	c.save()
+	kinds := make([]string, 0, len(actions))
+	for _, action := range actions {
+		kinds = append(kinds, action.Kind)
+	}
+	log.Printf("decision goal_changed=%t actions=%v skill=%q mood=%q", changed, kinds, d.Skill, d.Mood)
+	c.plan, c.nextStep = actions, 0
+	c.due = time.Now()
+	delay := time.Duration(d.Reconsider) * time.Second
+	if len(actions) == 0 {
+		c.due = c.due.Add(max(10*time.Second, delay))
+	} else {
+		c.afterPlan = delay
+	}
+}
+
+func (c *cognition) chat(ctx context.Context, chat Chat) {
+	request := normalize(chat.Request)
+	owner := c.Owner == "" || strings.EqualFold(c.Owner, chat.Player)
+	control, prefixed := strings.CutPrefix(request, "friend ")
+	if owner && prefixed {
+		switch control {
+		case "help":
+			c.say(ctx, chat.Player, "Controls: friend status, friend pause, friend resume, friend scripts, friend run NAME.")
+			return
+		case "status":
+			mode := "playing"
+			if c.mind.Paused {
+				mode = "paused"
+			}
+			if !c.view.Ready {
+				mode = "unavailable"
+			}
+			c.say(ctx, chat.Player, fmt.Sprintf("%s · %s · %s", mode, c.Models.Provider(), c.mind.Intentions.Goal))
+			return
+		case "pause":
+			c.mind.Paused = true
+			c.interrupt(ctx)
+			c.save()
+			c.say(ctx, chat.Player, "Autonomy paused.")
+			return
+		case "resume":
+			c.mind.Paused = false
+			c.save()
+			c.trigger("resumed")
+			c.due = time.Now()
+			c.say(ctx, chat.Player, "Autonomy resumed.")
+			return
+		case "scripts":
+			scripts, err := c.Library.list(chat.Player)
 			if err != nil {
-				log.Printf("Jev unavailable: %v", err)
+				c.say(ctx, chat.Player, "Could not read saved scripts.")
+				return
 			}
-		}
-		if name, ok := strings.CutPrefix(mode, "run-"); ok {
+			names := make([]string, 0, len(scripts))
 			for _, script := range scripts {
-				if script.Plan.Name == name {
-					return c.run(ctx, player, script.Plan)
-				}
+				names = append(names, script.Plan.Name)
 			}
-		}
-		if mode == "" {
-			mode = "script"
-			if strings.HasSuffix(request, "?") {
-				mode = "reply"
+			if len(names) == 0 {
+				c.say(ctx, chat.Player, "No saved scripts.")
 			}
+			for start := 0; start < len(names); start += 6 {
+				c.say(ctx, chat.Player, strings.Join(names[start:min(start+6, len(names))], ", "))
+			}
+			return
 		}
-	}
-	if strings.TrimSpace(goal) == "" {
-		return errors.New("give me a question or goal")
-	}
-	c.say(ctx, player, "Working in "+mode+" mode.")
-	if mode == "live" {
-		return c.live(ctx, player, goal)
-	}
-	if world == nil {
-		observation := c.World.Observe(ctx, player)
-		world = &observation
-	}
-	plan, err := c.Models.plan(ctx, mode, goal, *world, "")
-	if err != nil {
-		return err
-	}
-	if mode == "reply" || len(plan.Steps) == 0 {
-		c.say(ctx, player, plan.Reply)
-		return nil
-	}
-	c.announce(ctx, player, plan.Reply, plan.Steps)
-	if err := c.execute(ctx, player, plan.Steps); err != nil {
-		return err
-	}
-	name, err := c.Library.save(player, goal, plan, scripts)
-	if err != nil {
-		log.Printf("could not save completed script: %v", err)
-		return errors.New("actions completed, but the script could not be saved")
-	}
-	c.say(ctx, player, "Saved "+name+". Replay with friend run "+name+".")
-	return nil
-}
-
-func (c Controller) run(ctx context.Context, player string, plan Plan) error {
-	log.Print("route=script-replay generative_calls=0")
-	c.say(ctx, player, "Running saved script "+plan.Name+".")
-	return c.execute(ctx, player, plan.Steps)
-}
-
-func (c Controller) execute(ctx context.Context, player string, steps []Step) error {
-	for _, step := range steps {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := c.World.Step(ctx, player, step); err != nil {
-			return fmt.Errorf("%s: %w", step.Action, err)
-		}
-	}
-	return nil
-}
-
-func (c Controller) announce(ctx context.Context, player, reply string, steps []Step) {
-	for _, step := range steps {
-		if step.Action == "say" && strings.Contains(normalize(reply), normalize(step.Text)) {
+		if name, ok := strings.CutPrefix(control, "run "); ok {
+			c.replay(ctx, chat.Player, name)
 			return
 		}
 	}
-	c.say(ctx, player, reply)
-}
-
-func (c Controller) live(ctx context.Context, player, goal string) error {
-	var feedback string
-	var lastCompleted *Step
-	for turn := 0; turn < 4; turn++ {
-		plan, err := c.Models.plan(ctx, "live", goal, c.World.Observe(ctx, player), feedback)
-		if err != nil {
-			return err
+	c.mind.hear(chat.Player, clipText(chat.Request, 230))
+	c.save()
+	if c.cancel != nil && !c.discard {
+		for _, reason := range c.inflight {
+			c.trigger(reason)
 		}
-		replies := slices.Clone(plan.Steps)
-		if lastCompleted != nil {
-			replies = append(replies, *lastCompleted)
-		}
-		c.announce(ctx, player, plan.Reply, replies)
-		if len(plan.Steps) == 0 {
-			return nil
-		}
-		if len(plan.Steps) != 1 {
-			return errors.New("live mode requires one action per decision")
-		}
-		step := plan.Steps[0]
-		// Each tactical turn gets fresh sensor data soon enough to change course.
-		step.Seconds = min(step.Seconds, 8)
-		if step.Action == "say" && lastCompleted != nil && lastCompleted.Action == "say" && lastCompleted.Text == step.Text {
-			c.say(ctx, player, "I already said that.")
-			return nil
-		}
-		action, _ := json.Marshal(step)
-		if err := c.execute(ctx, player, []Step{step}); err != nil {
-			feedback = string(action) + " failed: " + err.Error()
-		} else {
-			feedback = string(action) + " completed successfully"
-			lastCompleted = &step
-		}
+		c.discard = true
+		c.cancel()
 	}
-	c.say(ctx, player, "I reached the four-decision limit.")
-	return nil
+	c.trigger("chat from " + chat.Player)
+	c.chatAt = time.Now()
+	if c.outage == 0 {
+		c.due = time.Now()
+		c.afterPlan = 0
+	}
 }
 
-func candidates(request string, scripts []savedScript) []savedScript {
-	relevant := slices.Clone(scripts)
-	words := strings.Fields(request)
-	score := func(script savedScript) int {
-		intent := normalize(script.Intent + " " + script.Plan.Name)
-		score := 0
-		for _, word := range words {
-			if len(word) > 2 && strings.Contains(intent, word) {
-				score++
+func (c *cognition) replay(ctx context.Context, player, name string) {
+	if !c.view.Ready {
+		c.say(ctx, player, "MinecraftFriend is unavailable.")
+		return
+	}
+	scripts, err := c.Library.list(player)
+	if err == nil {
+		for _, script := range scripts {
+			if script.Plan.Name != name {
+				continue
 			}
+			actions, err := script.Plan.actions()
+			if err != nil {
+				c.say(ctx, player, err.Error())
+				return
+			}
+			c.interrupt(ctx)
+			c.plan, c.manual = actions, true
+			c.say(ctx, player, "Playing "+name+".")
+			return
 		}
-		return score
 	}
-	slices.SortStableFunc(relevant, func(a, b savedScript) int { return score(b) - score(a) })
-	return relevant[:min(6, len(relevant))]
+	c.say(ctx, player, "Saved script unavailable.")
+}
+
+func (c *cognition) say(ctx context.Context, player, message string) {
+	if err := c.World.Say(ctx, player, message); err != nil && ctx.Err() == nil {
+		log.Printf("control response failed: %v", err)
+	}
 }

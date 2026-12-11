@@ -3,10 +3,11 @@ package friend
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"io"
 	"net"
 	"os"
@@ -108,132 +109,6 @@ func (w *World) Say(ctx context.Context, player, message string) error {
 	return err
 }
 
-var hostiles = []string{"zombie", "skeleton", "spider", "creeper", "husk", "drowned"}
-
-type Observation struct {
-	Health, Position string
-	Companion        string
-	NearbyHostiles   []string
-}
-
-var healthPattern = regexp.MustCompile(`^[0-9.]+[fFdD]?$`)
-var positionPattern = regexp.MustCompile(`^\[[0-9., dDeE+-]+\]$`)
-
-func (w *World) Observe(ctx context.Context, player string) Observation {
-	if !playerName.MatchString(player) {
-		return Observation{}
-	}
-	health, _ := w.command(ctx, "data get entity "+player+" Health")
-	pos, _ := w.command(ctx, "data get entity "+player+" Pos")
-	view := Observation{Health: dataValue(health, healthPattern), Position: dataValue(pos, positionPattern)}
-	view.Companion, _ = w.Native(ctx, player, "status", 0)
-	for _, mob := range hostiles {
-		result, err := w.command(ctx, "execute at "+player+" if entity "+target(mob))
-		if err == nil && strings.Contains(result, "Test passed") {
-			view.NearbyHostiles = append(view.NearbyHostiles, mob)
-		}
-	}
-	return view
-}
-
-func dataValue(response string, pattern *regexp.Regexp) string {
-	_, value, ok := strings.Cut(response, "entity data: ")
-	if ok && pattern.MatchString(value) {
-		return value
-	}
-	return "unknown"
-}
-
-func target(mob string) string {
-	return "@e[type=minecraft:" + mob + ",distance=..6,limit=1,sort=nearest]"
-}
-
-func (w *World) Native(ctx context.Context, player, action string, count int) (string, error) {
-	if !playerName.MatchString(player) {
-		return "", errors.New("invalid Minecraft player name")
-	}
-	command := "mfriend " + player + " " + action
-	switch action {
-	case "come", "jump", "follow", "guard", "stop", "status":
-	case "gather":
-		if count < 1 || count > 32 {
-			return "", errors.New("gather requires 1–32 logs")
-		}
-		command += fmt.Sprintf(" %d", count)
-	default:
-		return "", errors.New("unsupported companion action")
-	}
-	result, err := w.command(ctx, command)
-	if err != nil {
-		return "", err
-	}
-	result = strings.TrimSpace(result)
-	if response, ok := strings.CutPrefix(result, "FRIEND "); ok {
-		return response, nil
-	}
-	if message, ok := strings.CutPrefix(result, "FRIEND_ERROR "); ok {
-		return "", errors.New(message)
-	}
-	return "", errors.New("Minecraft did not respond to the companion command")
-}
-
-func (w *World) Step(ctx context.Context, player string, step Step) error {
-	if !playerName.MatchString(player) {
-		return errors.New("invalid Minecraft player name")
-	}
-	if err := (Plan{Steps: []Step{step}}).validate(); err != nil {
-		return err
-	}
-	switch step.Action {
-	case "say":
-		return w.Say(ctx, player, step.Text)
-	case "wait":
-		return wait(ctx, time.Duration(step.Seconds)*time.Second)
-	case "place":
-		result, err := w.command(ctx, fmt.Sprintf("execute at %s run setblock ~%d ~%d ~%d minecraft:%s keep",
-			player, step.X, step.Y, step.Z, step.Block))
-		if err == nil && !strings.Contains(result, "Changed the block") {
-			return errors.New("that placement was blocked")
-		}
-		return err
-	}
-	if _, err := w.Native(ctx, player, step.Action, step.Count); err != nil {
-		return err
-	}
-	switch step.Action {
-	case "follow", "guard", "gather", "come":
-		defer func() {
-			if step.Action == "gather" && ctx.Err() == nil {
-				return
-			}
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer cancel()
-			_, _ = w.Native(cleanup, player, "stop", 0)
-		}()
-	}
-	switch step.Action {
-	case "follow", "guard":
-		return wait(ctx, time.Duration(step.Seconds)*time.Second)
-	case "gather", "come":
-		for {
-			if err := wait(ctx, time.Second); err != nil {
-				return err
-			}
-			result, err := w.Native(ctx, player, "status", 0)
-			if err != nil {
-				return err
-			}
-			switch {
-			case strings.HasPrefix(result, "done "), step.Action == "come" && strings.Contains(result, " near=true"):
-				return nil
-			case strings.HasPrefix(result, "blocked "), strings.HasPrefix(result, "idle "):
-				return errors.New("the companion could not complete that goal")
-			}
-		}
-	}
-	return nil
-}
-
 func wait(ctx context.Context, duration time.Duration) error {
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
@@ -247,18 +122,14 @@ func wait(ctx context.Context, duration time.Duration) error {
 
 type Chat struct{ Player, Request string }
 
-var logChat = regexp.MustCompile(`^\[[0-9:]+\] \[Server thread/INFO\]: (?:(?:Player chat|System chat): )?(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> (.*)$`)
+var logChat = regexp.MustCompile(`^\[[0-9:]+\] \[Server thread/INFO\]: (?:Player chat: )?(?:\[Not Secure\] )?<([A-Za-z0-9_]{3,16})> (.+)$`)
 
 func parseChat(line string) (Chat, bool) {
 	match := logChat.FindStringSubmatch(strings.TrimSpace(line))
 	if len(match) == 0 {
 		return Chat{}, false
 	}
-	prefix, message, _ := strings.Cut(strings.TrimSpace(match[2]), " ")
-	if !strings.EqualFold(strings.TrimRight(prefix, ",:"), "friend") {
-		return Chat{}, false
-	}
-	return Chat{Player: match[1], Request: strings.TrimSpace(message)}, true
+	return Chat{Player: match[1], Request: strings.TrimSpace(match[2])}, true
 }
 
 func WatchChat(ctx context.Context, path string, out chan<- Chat) {
@@ -305,4 +176,79 @@ func WatchChat(ctx context.Context, path string, out chan<- Chat) {
 			return
 		}
 	}
+}
+
+type Event struct {
+	Seq     int64  `json:"seq"`
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+}
+
+type Observation struct {
+	Epoch     string         `json:"epoch"`
+	ActionID  string         `json:"actionId"`
+	Outcome   string         `json:"outcome"`
+	Ready     bool           `json:"ready"`
+	Busy      bool           `json:"busy"`
+	Events    []Event        `json:"events"`
+	Position  string         `json:"position,omitempty"`
+	Dimension string         `json:"dimension,omitempty"`
+	Health    int            `json:"health"`
+	Food      int            `json:"food"`
+	Daylight  bool           `json:"daylight"`
+	Listeners int            `json:"listeners"`
+	PvP       bool           `json:"pvp"`
+	Held      string         `json:"held,omitempty"`
+	Inventory map[string]int `json:"inventory"`
+	Blocks    []string       `json:"blocks,omitempty"`
+	Entities  []string       `json:"entities,omitempty"`
+	Ground    []string       `json:"ground,omitempty"`
+	Menu      string         `json:"menu,omitempty"`
+	Slots     []string       `json:"slots,omitempty"`
+}
+
+func (w *World) friendCommand(ctx context.Context, command string) (string, error) {
+	result, err := w.command(ctx, command)
+	if err != nil {
+		return "", err
+	}
+	result = strings.TrimSpace(result)
+	if payload, ok := strings.CutPrefix(result, "FRIEND "); ok {
+		return payload, nil
+	}
+	if message, ok := strings.CutPrefix(result, "FRIEND_ERROR "); ok {
+		return "", errors.New(message)
+	}
+	return "", errors.New("Minecraft did not respond to the companion command")
+}
+
+func (w *World) Sense(ctx context.Context) (Observation, error) {
+	var view Observation
+	payload, err := w.friendCommand(ctx, "mfriend sense")
+	if err != nil {
+		return view, err
+	}
+	err = json.Unmarshal([]byte(payload), &view)
+	return view, err
+}
+
+func (w *World) Act(ctx context.Context, epoch, id string, action Action) error {
+	if err := action.validate(); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(struct {
+		Epoch  string `json:"epoch"`
+		ID     string `json:"id"`
+		Action Action `json:"action"`
+	}{epoch, id, action})
+	if err != nil {
+		return err
+	}
+	_, err = w.friendCommand(ctx, "mfriend act "+base64.RawURLEncoding.EncodeToString(payload))
+	return err
+}
+
+func (w *World) Cancel(ctx context.Context) error {
+	_, err := w.friendCommand(ctx, "mfriend cancel")
+	return err
 }

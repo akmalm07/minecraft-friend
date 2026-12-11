@@ -1,64 +1,60 @@
 package dev.minecraftfriend;
 
-import com.mojang.brigadier.context.CommandContext;
+import net.minecraft.commands.arguments.StringArgument;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.IntegerArgument;
-import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.npc.villager.Villager;
 
 public final class FriendMod implements ModInitializer {
-    public static final String ACTOR_TAG = "minecraft_friend_actor";
-    private CompanionGoals goals;
+    private static CompanionGoals session;
+
+    public static boolean manages(ServerPlayer player) {
+        return session != null && session.manages(player);
+    }
+
+    public static boolean respawnAfterDeath(ServerPlayer player) {
+        return session != null && session.respawnAfterDeath(player);
+    }
 
     @Override
     public void onInitialize() {
-        ServerLifecycleEvents.SERVER_STARTED.register(server -> goals = new CompanionGoals(server));
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
-            if (goals != null) goals.save();
-        });
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> session = new CompanionGoals(server));
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> session = null);
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            if (goals != null) goals.tick();
+            if (session != null) session.tick();
         });
-        ServerLivingEntityEvents.AFTER_DEATH.register((entity, damage) -> {
-            if (goals != null && entity instanceof Villager villager && villager.entityTags().contains(ACTOR_TAG)) {
-                goals.lostActor(villager);
+        ServerPlayConnectionEvents.JOIN.register((listener, sender, server) -> {
+            if (session != null) session.playerEvent("joined", listener.getPlayer());
+        });
+        ServerPlayConnectionEvents.DISCONNECT.register((listener, server) -> {
+            if (session != null) session.playerEvent("left", listener.getPlayer());
+        });
+        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, damage, base, taken, blocked) -> {
+            if (session != null && !blocked && taken > 0 && entity instanceof ServerPlayer player && manages(player)) {
+                session.hurt(damage);
             }
         });
-        CommandRegistrationCallback.EVENT.register((dispatcher, registries, selection) -> {
-            var player = Commands.argument("owner", StringArgument.word());
-            for (String action : new String[]{"follow", "come", "jump", "guard", "stop", "status"}) {
-                player.then(Commands.literal(action).executes(context -> command(context, action, 0)));
-            }
-            player.then(Commands.literal("gather")
-                .then(Commands.argument("count", IntegerArgument.integer(1, 32))
-                    .executes(context -> command(context, "gather", IntegerArgument.getInteger(context, "count")))));
+        CommandRegistrationCallback.EVENT.register((dispatcher, registries, selection) ->
             dispatcher.register(Commands.literal("mfriend")
                 .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_OWNERS))
-                .then(player));
-        });
+                .then(Commands.literal("sense").executes(context -> reply(context.getSource(), "sense", "")))
+                .then(Commands.literal("cancel").executes(context -> reply(context.getSource(), "cancel", "")))
+                .then(Commands.literal("act")
+                    .then(Commands.argument("action", StringArgument.word())
+                        .executes(context -> reply(context.getSource(), "act", StringArgument.getString(context, "action")))))));
     }
 
-    private int command(CommandContext<CommandSourceStack> context, String action, int count) {
-        var source = context.getSource();
-        if (source.getEntity() != null) {
-            source.sendFailure(Component.literal("FRIEND_ERROR use Minecraft chat to talk to the companion"));
-            return 0;
-        }
-        ServerPlayer owner = source.getServer().getPlayerList().getPlayerByName(StringArgument.getString(context, "owner"));
-        if (owner == null || goals == null) {
-            source.sendFailure(Component.literal("FRIEND_ERROR player is offline or the world is starting"));
-            return 0;
-        }
-        String result = goals.command(owner, action, count);
+    private int reply(CommandSourceStack source, String operation, String payload) {
+        if (source.getEntity() != null) return 0;
+        String result = session == null ? "FRIEND_ERROR world is starting" : session.command(operation, payload);
         source.sendSuccess(() -> Component.literal(result), false);
         return 1;
     }

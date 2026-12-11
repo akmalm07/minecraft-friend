@@ -14,10 +14,12 @@ services:
       ONLINE_MODE: "false"
       ENFORCE_SECURE_PROFILE: "false"
       ENABLE_RCON: "true"
+      PAUSE_WHEN_EMPTY_SECONDS: "-1"
       MEMORY: "2G"
       DIFFICULTY: "${MINECRAFT_DIFFICULTY:-easy}"
       VIEW_DISTANCE: "6"
       SIMULATION_DISTANCE: "4"
+      FRIEND_OWNER: "${FRIEND_OWNER:-}"
       MOTD: Minecraft Friend 26.4
     stop_grace_period: 60s
     volumes:
@@ -30,14 +32,20 @@ services:
     depends_on:
       minecraft:
         condition: service_healthy
+        restart: true
     env_file:
       - path: ../.env
         required: false
+    environment:
+      FRIEND_OWNER: "${FRIEND_OWNER:-}"
     volumes:
       - world:/minecraft:ro
-      - scripts:/scripts
+      - scripts:/scripts:ro
+      - memory:/memory
 
 volumes:
   world:
-    name: minecraft-friend-26-4_world
+    name: ${MINECRAFT_WORLD_VOLUME:-minecraft-friend-26-4_world}
   scripts:
+  memory:
+    name: ${FRIEND_MEMORY_VOLUME:-minecraft-friend-26-4_memory}

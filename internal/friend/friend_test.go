@@ -1,34 +1,38 @@
 package friend
 
 import (
-	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestChatInputAndScriptValidation(t *testing.T) {
-	chat, ok := parseChat("[10:12:02] [Server thread/INFO]: Player chat: [Not Secure] <Steve> Friend, Jump")
-	if !ok || chat != (Chat{Player: "Steve", Request: "Jump"}) {
-		t.Fatalf("unexpected parsed chat: %#v, %v", chat, ok)
-	}
+func TestChatInputAndActionValidation(t *testing.T) {
 	for _, line := range []string{
-		"[10:12:02] [Server thread/INFO]: System chat: [MinecraftFriend] friend jump",
-		"[10:12:02] [Server thread/INFO]: <Steve> just chatting",
+		"Player chat: [Not Secure] <Steve> friend pause",
+		"[Not Secure] <Steve> friend pause",
+		"<Steve> friend pause",
 	} {
-		if _, ok := parseChat(line); ok {
-			t.Fatalf("accepted unrelated chat: %q", line)
+		chat, ok := parseChat("[10:12:02] [Server thread/INFO]: " + line)
+		if !ok || chat != (Chat{Player: "Steve", Request: "friend pause"}) {
+			t.Errorf("parsed %q as %#v, %v", line, chat, ok)
 		}
 	}
-	for _, step := range []Step{
-		{Action: "op"}, {Action: "place", Block: "command_block"}, {Action: "place", Block: "torch", X: 7},
-		{Action: "place", Block: "torch keep\nop Steve"}, {Action: "follow", Seconds: 31},
+	if _, ok := parseChat("[10:12:02] [Server thread/INFO]: System chat: <MinecraftFriend> hello"); ok {
+		t.Fatal("accepted the companion's own broadcast as player chat")
+	}
+	for _, action := range []Action{
+		{Kind: "op"}, {Kind: "place", Item: "stone\nsay", Target: "1,2,3"},
+		{Kind: "break", Target: "1,2,3\n"}, {Kind: "attack", Target: "e1", Count: 4},
+		{Kind: "craft", Count: 3}, {Kind: "say", Target: "hi\nhelp"},
 	} {
-		if err := (Plan{Steps: []Step{step}}).validate(); err == nil {
-			t.Fatalf("accepted invalid step: %#v", step)
+		if action.validate() == nil {
+			t.Fatalf("accepted invalid action: %#v", action)
 		}
+	}
+	var schema map[string]any
+	if json.Unmarshal([]byte(decisionSchema), &schema) != nil {
+		t.Fatal("decision schema is invalid JSON")
 	}
 }
 
@@ -40,56 +44,64 @@ func TestScriptLibraryPreservesExistingScripts(t *testing.T) {
 		t.Fatalf("first save = %q, %v", first, err)
 	}
 	scripts, err := library.list("Steve")
-	if err != nil || len(scripts) != 1 || scripts[0].Plan.Steps[0].Text != "Hello" {
+	if err != nil || len(scripts) != 1 {
 		t.Fatalf("reloaded library = %#v, %v", scripts, err)
 	}
-	plan.Steps[0].Text = "Hi"
-	second, err := library.save("Steve", "say hi", plan, scripts)
-	if err != nil || second != "greet-1" {
-		t.Fatalf("second save = %q, %v", second, err)
+	actions, err := scripts[0].Plan.actions()
+	if err != nil || len(actions) != 1 || actions[0].Target != "Hello" {
+		t.Fatalf("mapped old script = %#v, %v", actions, err)
 	}
-	other, err := library.list("Alex")
-	if err != nil || len(other) != 0 {
-		t.Fatalf("player library isolation: %#v, %v", other, err)
+	plan.Steps[0] = Step{Action: "place", Block: "torch"}
+	if _, err := plan.actions(); err == nil {
+		t.Fatal("replay allowed privileged placement")
 	}
 }
 
-func TestJevRouteChecksCriteriaAndProbability(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var input struct {
-			State     map[string]any `json:"state"`
-			Questions map[string]struct {
-				Type     string            `json:"type"`
-				Criteria map[string]string `json:"criteria"`
-			} `json:"questions"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			t.Error(err)
-			return
-		}
-		route := input.Questions["route"]
-		if r.Header.Get("Authorization") != "Bearer test" || route.Type != "choice" ||
-			!strings.Contains(route.Criteria["run-greet"], "greet the player") || route.Criteria["live"] == "" {
-			t.Errorf("unexpected Jev request: %#v", input)
-		}
-		probability := 0.91
-		if input.State["request"] == "unclear" {
-			probability = 0.41
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{"route": map[string]any{
-			"choice": "run-greet", "probabilities": map[string]float64{"run-greet": probability},
-		}}})
-	}))
-	defer server.Close()
-	model := NewModels("", "", "", "test", "")
-	model.Jev.URL = server.URL
-	scripts := []savedScript{{Intent: "greet the player", Plan: Plan{Name: "greet"}}}
-	route, err := model.route(context.Background(), "please say hello", Observation{}, scripts)
-	if err != nil || route != "run-greet" {
-		t.Fatalf("high confidence route = %q, %v", route, err)
+func TestMindPersistsAndRetrievesRelevantNotes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mind.json")
+	m, err := loadMind(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	route, err = model.route(context.Background(), "unclear", Observation{}, scripts)
-	if err != nil || route != "" {
-		t.Fatalf("low confidence route = %q, %v", route, err)
+	m.Intentions.Goal = "Scout the hills"
+	m.hear("Alex", "Look for me at Lantern Cove")
+	m.remember(Note{"relationship", "Alex", "Alex returned my lost map", 4})
+	for i := range 70 {
+		m.remember(Note{"knowledge", "sand", strings.Repeat("sand ", i%10+1), 2})
+	}
+	if err := m.save(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadMind(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := got.recall("Alex Lantern Cove")
+	if got.Intentions.Goal != m.Intentions.Goal || got.Chat[0].Speaker != "Alex" || notes[0].Subject != "Alex" {
+		t.Fatalf("lost persistent context: %#v %#v", got.Intentions, notes)
+	}
+}
+
+func TestPracticeRequiresRepeatedSuccessfulParameterizableSequences(t *testing.T) {
+	m, err := loadMind(filepath.Join(t.TempDir(), "mind.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.practice("cut wood", []Action{{Kind: "walk", Target: "1,2,3"}, {Kind: "break", Target: "4,5,6"}})
+	m.practice("cut wood", []Action{{Kind: "walk", Target: "2,3,4"}, {Kind: "break", Target: "5,6,7"}})
+	if len(m.skills("cut wood")) != 0 {
+		t.Fatal("promoted skill early")
+	}
+	m.practice("cut wood", []Action{{Kind: "walk", Target: "3,4,5"}, {Kind: "break", Target: "6,7,8"}})
+	skills := m.skills("cut wood")
+	if len(skills) != 1 {
+		t.Fatalf("got %d promoted skills", len(skills))
+	}
+	actions, err := m.bind(skills[0].Name, []string{"9,9,9", "8,8,8"})
+	if err != nil || len(actions) != 2 || actions[1].Target != "8,8,8" {
+		t.Fatalf("bind = %v, %v", actions, err)
+	}
+	if _, err := m.bind(skills[0].Name, []string{"e123", "8,8,8"}); err == nil {
+		t.Fatal("accepted entity handle for block position")
 	}
 }

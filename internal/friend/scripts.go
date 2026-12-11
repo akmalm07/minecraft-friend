@@ -38,7 +38,7 @@ func (p Plan) validate() error {
 	}
 	for _, step := range p.Steps {
 		switch step.Action {
-		case "come", "jump":
+		case "come", "jump", "starter", "setspawn":
 		case "gather":
 			if step.Count < 1 || step.Count > 32 {
 				return errors.New("gather requires 1–32 logs")
@@ -145,6 +145,30 @@ func (l Library) save(player, intent string, plan Plan, existing []savedScript) 
 		}
 		return plan.Name, os.Rename(tmp.Name(), target)
 	}
+}
+
+func (p Plan) actions() ([]Action, error) {
+	var actions []Action
+	for _, step := range p.Steps {
+		switch step.Action {
+		case "say":
+			actions = append(actions, Action{Kind: "say", Target: step.Text})
+		case "jump":
+			actions = append(actions, Action{Kind: "jump"})
+		case "wait":
+			for left := step.Seconds; left > 0; left -= 15 {
+				actions = append(actions, Action{Kind: "wait", Count: min(left, 15)})
+			}
+		default:
+			return nil, fmt.Errorf("saved script uses retired action %q", step.Action)
+		}
+	}
+	for _, action := range actions {
+		if err := action.validate(); err != nil {
+			return nil, err
+		}
+	}
+	return actions, nil
 }
 
 func normalize(s string) string {
